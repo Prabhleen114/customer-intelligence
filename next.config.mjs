@@ -11,7 +11,6 @@ const nextConfig = {
   webpack: (config) => {
     config.resolve.alias = {
       ...config.resolve.alias,
-      "@prisma/client": path.resolve(__dirname, "lib/prisma-types.ts"),
       "@/customer-intelligence": path.resolve(__dirname, "."),
       "@": path.resolve(__dirname, "."),
     };

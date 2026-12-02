@@ -21,8 +21,7 @@
     ],
     "paths": {
       "@/*": ["./*"],
-      "@/customer-intelligence/*": ["./*"],
-      "@prisma/client": ["./lib/prisma-types.ts"]
+      "@/customer-intelligence/*": ["./*"]
     }
   },
   "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
