@@ -87,6 +87,49 @@ const REQUIRED_ANALYTICS_TABLES = [
   "admin_audit_logs",
 ];
 
+export function explainDbError(err: any): { message: string; isMissingTable: boolean } {
+  const msg = String(err?.message || "Database query failed");
+  const isMissingTable = msg.includes("does not exist") || err?.code === "42P01";
+  if (isMissingTable) {
+    return {
+      isMissingTable: true,
+      message: `Required analytics tables are not migrated yet (${msg}). Click "Initialize Analytics Tables" or run db/migrations/001_growth_intelligence.sql against DATABASE_URL.`,
+    };
+  }
+  if (
+    msg.includes("ECONNREFUSED") &&
+    (msg.includes("127.0.0.1") || msg.includes("localhost") || msg.includes("::1"))
+  ) {
+    const portHint =
+      msg.includes(":543 ") || msg.endsWith(":543")
+        ? " (note: port 543 appears truncated from 5432)"
+        : "";
+    return {
+      isMissingTable: false,
+      message: `Cannot connect to PostgreSQL at 127.0.0.1/localhost${portHint} (${msg}). No local PostgreSQL database runs inside this cloud container. Update DATABASE_URL in Settings > Secrets to a reachable hosted PostgreSQL connection string (e.g., Supabase, Neon, RDS, or Cloud SQL) on port 5432.`,
+    };
+  }
+  if (msg.includes("ECONNREFUSED")) {
+    return {
+      isMissingTable: false,
+      message: `PostgreSQL connection refused (${msg}). Verify host, port 5432, and database network allowlist in DATABASE_URL.`,
+    };
+  }
+  if (msg.includes("ENOTFOUND") || msg.includes("getaddrinfo")) {
+    return {
+      isMissingTable: false,
+      message: `PostgreSQL host not found (${msg}). Check the hostname in DATABASE_URL.`,
+    };
+  }
+  if (msg.includes("password authentication failed") || err?.code === "28P01") {
+    return {
+      isMissingTable: false,
+      message: `PostgreSQL authentication failed. Verify the username and password in DATABASE_URL.`,
+    };
+  }
+  return { isMissingTable: false, message: msg };
+}
+
 export async function runAnalyticsSchemaMigration(): Promise<{
   ok: boolean;
   error?: string;
@@ -103,7 +146,7 @@ export async function runAnalyticsSchemaMigration(): Promise<{
     const status = await testDatabaseConnection();
     return { ok: status.reachable, detectedTables: status.detectedTables, error: status.error };
   } catch (err: any) {
-    return { ok: false, error: err?.message || "Migration failed" };
+    return { ok: false, error: explainDbError(err).message };
   }
 }
 
@@ -174,7 +217,7 @@ export async function testDatabaseConnection(): Promise<{
     return {
       reachable: false,
       latencyMs: Date.now() - start,
-      error: err?.message || "Database connection failed",
+      error: explainDbError(err).message,
     };
   }
 }

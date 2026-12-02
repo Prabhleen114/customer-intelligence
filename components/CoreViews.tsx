@@ -70,14 +70,16 @@ export function OverviewView({
         initializingSchema={initializingSchema}
       />
 
-      {reconciliationWarnings > 0 && (
-        <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 text-sm text-amber-900">
-          Reconciliation alert: {reconciliationWarnings} day(s) exceed the 5% variance threshold between verified backend orders, first-party purchase events, and GA4 purchases.
-        </div>
-      )}
+      {provenance?.status !== "error" && provenance?.status !== "not_connected" && (
+        <>
+          {reconciliationWarnings > 0 && (
+            <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 text-sm text-amber-900">
+              Reconciliation alert: {reconciliationWarnings} day(s) exceed the 5% variance threshold between verified backend orders, first-party purchase events, and GA4 purchases.
+            </div>
+          )}
 
-      {/* Primary KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {/* Primary KPI Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-lg p-5">
           <p className="text-xs font-medium text-slate-500">Verified Net Revenue</p>
           <p className="mt-2 text-2xl font-semibold text-slate-900 font-mono-num">
@@ -249,6 +251,8 @@ export function OverviewView({
           </div>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 }

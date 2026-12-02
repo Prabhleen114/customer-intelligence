@@ -18,6 +18,7 @@ import {
 } from "@/lib/types";
 import {
   dbQuery,
+  explainDbError,
   formatIst,
   getIstNowString,
   getPeriodDays,
@@ -58,8 +59,7 @@ function dbNotConnected<T>(emptyData: T, source = "PostgreSQL"): SourcedResult<T
 }
 
 function dbError<T>(emptyData: T, err: any, source = "PostgreSQL"): SourcedResult<T> {
-  const msg = String(err?.message || "Database query failed");
-  const isMissingTable = msg.includes("does not exist") || err?.code === "42P01";
+  const explained = explainDbError(err);
   return {
     data: emptyData,
     provenance: {
@@ -67,10 +67,8 @@ function dbError<T>(emptyData: T, err: any, source = "PostgreSQL"): SourcedResul
       asOfIst: getIstNowString(),
       rowCount: 0,
       status: "error",
-      needsMigration: isMissingTable,
-      error: isMissingTable
-        ? `Required analytics tables are not migrated yet (${msg}). Click "Initialize Analytics Tables" or run db/migrations/001_growth_intelligence.sql against DATABASE_URL.`
-        : msg,
+      needsMigration: explained.isMissingTable,
+      error: explained.message,
     },
   };
 }
