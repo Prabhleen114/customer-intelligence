@@ -3,11 +3,11 @@
  * + PostHog masked replay integration for https://ekorabazaar.in
  * Never captures typed PII (GST numbers, phone numbers, raw input text).
  */
-export function getBrowserTrackerSnippet(collectorOrigin = "https://ekorabazaar.in"): string {
+export function getBrowserTrackerSnippet(collectorOrigin = "https://ci.ekorabazaar.in"): string {
   return `<!-- EkoRaa Growth Intelligence: First-Party Collector + Masked PostHog -->
 <script>
 (function () {
-  var ENDPOINT = "${collectorOrigin.replace(/\/+$/, "")}/api/collect";
+  var ENDPOINT = "${collectorOrigin.replace(/\/+$/, "")}/api/v1/events/ingest";
   var CONSENT_KEY = "ekoraa_analytics_consent";
   var ANON_KEY = "ekoraa_anon_id";
   var SESSION_KEY = "ekoraa_session";
