@@ -1,0 +1,18 @@
+services:
+  customer-intelligence:
+    build: .
+    ports:
+      - "3100:3100"
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      SESSION_SECRET: ${SESSION_SECRET:-local_dev_session_secret_32_chars_min}
+      CRON_SECRET: ${CRON_SECRET:-local_dev_cron_secret_32_chars_min}
+      CI_SERVICE_API_KEY: ${CI_SERVICE_API_KEY:-local_dev_ci_service_key_32_chars}
+      CI_WEBHOOK_SECRET: ${CI_WEBHOOK_SECRET:-local_dev_ci_webhook_secret_32_chars}
+      CI_INGEST_PUBLIC_KEY: ${CI_INGEST_PUBLIC_KEY:-local_dev_ci_public_ingest_key}
+      ALLOWED_ORIGIN: http://localhost:3000,https://ekorabazaar.in
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3100/api/v1/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3

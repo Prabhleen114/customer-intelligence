@@ -1,0 +1,47 @@
+openapi: 3.1.0
+info:
+  title: Ekora Bazaar ↔ Customer Intelligence Service API
+  version: 1.0.0
+  description: >
+    Versioned HTTP/JSON contract decoupling Ekora Bazaar from the standalone
+    Customer Intelligence service while supporting shared PostgreSQL read analytics.
+servers:
+  - url: https://ci.ekorabazaar.in/api/v1
+  - url: http://localhost:3100/api/v1
+paths:
+  /health:
+    get:
+      summary: Service liveness and DB readiness check
+      responses:
+        "200":
+          description: Health payload
+  /events/ingest:
+    post:
+      summary: Idempotent single/batch storefront or server telemetry ingestion
+      responses:
+        "202":
+          description: Accepted & deduplicated counts
+  /webhooks/orders:
+    post:
+      summary: Idempotent order lifecycle event webhook from Ekora Bazaar
+      responses:
+        "200":
+          description: Recorded idempotently
+  /customers/{externalId}/insights:
+    get:
+      summary: Read customer segment, standing retention flags & RFM metrics
+      parameters:
+        - name: externalId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Customer insights object
+  /cron/run:
+    post:
+      summary: Run scheduled sessionizer & 9-rule diagnosis pipeline
+      responses:
+        "200":
+          description: Pipeline summary

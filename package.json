@@ -3,10 +3,11 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "dev": "next dev -p 3000 -H 0.0.0.0",
+    "dev": "next dev -p 3100 -H 0.0.0.0",
     "check:no-fake": "node scripts/check-no-fake-data.mjs",
+    "test:contract": "node --test tests/v1-contract.test.mjs",
     "build": "node scripts/check-no-fake-data.mjs && next build",
-    "start": "node scripts/check-no-fake-data.mjs && next start -p 3000 -H 0.0.0.0",
+    "start": "node scripts/check-no-fake-data.mjs && next start -p 3100 -H 0.0.0.0",
     "lint": "eslint ."
   },
   "dependencies": {

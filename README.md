@@ -47,8 +47,39 @@ Configure these server-side environment variables in **Settings > Secrets** (or 
 | `POSTHOG_PROJECT_ID` | PostHog project ID | Numeric project ID. |
 | `POSTHOG_HOST` | PostHog host | Defaults to `https://app.posthog.com`. |
 | `GEMINI_API_KEY` | AI Diagnostic briefs | Server-side Gemini API key (`@google/genai`). |
-| `CRON_SECRET` | Scheduled pipeline endpoint | Authorizes `POST /api/cron` (`Bearer <CRON_SECRET>`). |
+| `CRON_SECRET` | Scheduled pipeline endpoint | Authorizes `POST /api/cron` & `POST /api/v1/cron/run` (`Bearer <CRON_SECRET>`). |
+| `CI_SERVICE_API_KEY` | Service-to-service API auth | Required Bearer / `X-CI-Api-Key` token for Ekora Bazaar backend calls (supports `CI_SERVICE_API_KEYS` for zero-downtime key rotation). |
+| `CI_WEBHOOK_SECRET` | Optional HMAC request signing | Verifies `X-Signature` + `X-Signature-Timestamp` on `/api/v1/*` calls (supports `CI_WEBHOOK_SECRETS` for rotation). |
+| `CI_INGEST_PUBLIC_KEY` | Browser beacon key | Optional `X-CI-Ingest-Key` header for direct browser beacons from Ekora Bazaar. |
+| `ALLOWED_ORIGIN` | CORS origin allowlist | Comma-separated storefront origins (defaults to `https://ekorabazaar.in,https://www.ekorabazaar.in,http://localhost:3000`). |
 | `INTERNAL_ADMIN_EMAILS` | Internal traffic exclusion | Defaults to `techekora@gmail.com,prabhleen.kaur1306@gmail.com,aryann1217@gmail.com`. |
+
+---
+
+## Ekora Bazaar Integration Contract (`/api/v1/*`)
+
+See [`docs/openapi-v1.yaml`](docs/openapi-v1.yaml) for the complete OpenAPI 3.1 contract:
+
+- `GET /api/v1/health` (also `/api/health`) — unauthenticated liveness + database readiness check.
+- `POST /api/v1/events/ingest` — idempotent telemetry ingestion from Ekora Bazaar's thin `ci-client` or CORS-authenticated browser beacons.
+- `POST /api/v1/webhooks/orders` — idempotent order lifecycle webhooks (`order.paid`, `order.dispatched`, `order.delivered`, `order.cancelled`, `order.refunded`).
+- `GET /api/v1/customers/:externalId/insights` — authenticated pull endpoint returning customer segment, active flags, and RFM metrics.
+- `POST /api/v1/cron/run` — scheduled sessionizer & 9-rule diagnosis pipeline trigger.
+
+Note: Direct shared PostgreSQL reads (`DATABASE_URL`) remain supported alongside the `/api/v1/*` network API.
+
+### Docker & Independent Execution
+
+```bash
+docker build -t ekora-ci .
+docker run -p 3100:3100 --env-file .env ekora-ci
+```
+
+Run contract tests independently of Ekora Bazaar:
+
+```bash
+npm run test:contract
+```
 
 ---
 
