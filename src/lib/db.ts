@@ -16,7 +16,7 @@ function resolveConnectionString(): string {
       path.resolve(process.cwd(), ".env.local"),
       path.resolve(process.cwd(), ".env"),
     ]) {
-      if (fs.existsSync(candidate)) {
+      if (fs.existsSync(/*turbopackIgnore: true*/ candidate)) {
         dotenv.config({ path: candidate });
         if (process.env.CI_DATABASE_URL || process.env.DATABASE_URL) break;
       }

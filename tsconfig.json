@@ -1,7 +1,11 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "lib": ["dom", "dom.iterable", "esnext"],
+    "lib": [
+      "dom",
+      "dom.iterable",
+      "esnext"
+    ],
     "allowJs": true,
     "skipLibCheck": true,
     "strict": true,
@@ -13,10 +17,18 @@
     "isolatedModules": true,
     "jsx": "react-jsx",
     "incremental": true,
-    "plugins": [{ "name": "next" }],
+    "plugins": [
+      {
+        "name": "next"
+      }
+    ],
     "paths": {
-      "@/*": ["./src/*"],
-      "@/customer-intelligence/*": ["./src/customer-intelligence/*"]
+      "@/*": [
+        "./src/*"
+      ],
+      "@/customer-intelligence/*": [
+        "./src/customer-intelligence/*"
+      ]
     }
   },
   "include": [
@@ -26,7 +38,12 @@
     "tests/**/*.ts",
     "prisma/**/*.ts",
     "scripts/**/*.ts",
-    ".next/types/**/*.ts"
+    ".next/types/**/*.ts",
+    ".next/dev/types/**/*.ts"
   ],
-  "exclude": ["node_modules", "api", "lib"]
+  "exclude": [
+    "node_modules",
+    "api",
+    "lib"
+  ]
 }

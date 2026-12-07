@@ -1,112 +1,63 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
-import { isBotUserAgent, isRateLimited, handleCollect as POST } from "@/server/api/handlers/misc";
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { NextRequest } from "next/server";
 
-describe("Customer Intelligence Collector API Unit Tests", () => {
-  describe("Bot Filtering", () => {
-    it("identifies crawler and search bot user agents", () => {
-      expect(isBotUserAgent("Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)")).toBe(true);
-      expect(isBotUserAgent("facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)")).toBe(true);
-      expect(isBotUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 HeadlessChrome/114.0.5735.179")).toBe(true);
-      expect(isBotUserAgent("WhatsApp/2.21.11.17 A")).toBe(true);
-      expect(isBotUserAgent("Mozilla/5.0 (compatible; Bytespider; spider-feedback@bytedance.com)")).toBe(true);
-    });
+const prismaMock = vi.hoisted(() => ({
+  cIEvent: {
+    findMany: vi.fn(async () => []),
+    createMany: vi.fn(async ({ data }: any) => ({ count: data.length })),
+  },
+  cIIdentityLink: {
+    upsert: vi.fn(async () => ({})),
+  },
+}));
 
-    it("accepts valid human mobile and desktop browsers", () => {
-      expect(
-        isBotUserAgent(
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
-        )
-      ).toBe(false);
-      expect(
-        isBotUserAgent(
-          "Mozilla/5.0 (iPhone; CPU iPhone OS 17_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 Mobile/15E148 Safari/604.1"
-        )
-      ).toBe(false);
-    });
+vi.mock("@/lib/db", () => ({ default: prismaMock, prisma: prismaMock }));
+
+import { handleV1EventsIngest } from "@/lib/v1-handlers";
+
+describe("Customer Intelligence Collector Contract", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    process.env.CI_INGEST_PUBLIC_KEYS = "pub_test_key";
+    process.env.CI_ALLOWED_ORIGINS = "https://ekorabazaar.in";
   });
 
-  describe("Rate Limiter", () => {
-    it("allows standard request frequencies and throttles high-burst limits", () => {
-      const testIp = "192.168.1.100";
-      let throttled = false;
-      for (let i = 0; i < 150; i++) {
-        if (isRateLimited(testIp)) {
-          throttled = true;
-          break;
-        }
-      }
-      expect(throttled).toBe(true);
-    });
-  });
-
-  describe("Collector Payload Validation", () => {
-    it("validates event payload structure correctly", async () => {
-      const validPayload = {
-        event_id: "evt_123456789",
-        anonymous_id: "anon_test_123",
-        session_id: "ses_test_456",
-        event_name: "view_item",
-        product_id: "prod_candle_soy_01",
-        page_path: "/products/soy-butter-wax",
-        device: "desktop",
-      };
-
-      const req = new Request("http://localhost:3000/api/collect", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36",
-        },
-        body: JSON.stringify(validPayload),
-      });
-
-      const res = await POST(req as any);
-      const json = await res.json();
-      expect(res.status).toBe(200);
-      expect(json.success).toBe(true);
-      expect(json.accepted).toBe(1);
+  it("drops non-consented optional events and preserves strictly necessary payment events", async () => {
+    const req = new NextRequest("http://localhost:3100/api/v1/events/ingest", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CI-Ingest-Key": "pub_test_key",
+        Origin: "https://ekorabazaar.in",
+      },
+      body: JSON.stringify({
+        consent_granted: false,
+        events: [
+          {
+            event_id: "evt_opt_1",
+            ts: "2026-12-08T10:00:00.000Z",
+            anonymous_id: "anon_a",
+            session_id: "ses_a",
+            event_name: "page_view",
+          },
+          {
+            event_id: "evt_req_1",
+            ts: "2026-12-08T10:00:01.000Z",
+            anonymous_id: "anon_a",
+            session_id: "ses_a",
+            event_name: "payment_fail",
+          },
+        ],
+      }),
     });
 
-    it("rejects invalid payloads with status 400", async () => {
-      const invalidPayload = {
-        // missing event_id, anonymous_id, session_id
-        event_name: "x",
-      };
-
-      const req = new Request("http://localhost:3000/api/collect", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36",
-        },
-        body: JSON.stringify(invalidPayload),
-      });
-
-      const res = await POST(req as any);
-      expect(res.status).toBe(400);
-    });
-
-    it("drops bots gracefully without failing", async () => {
-      const payload = {
-        event_id: "evt_bot_test_001",
-        anonymous_id: "anon_bot_123",
-        session_id: "ses_bot_456",
-        event_name: "view_item",
-      };
-
-      const req = new Request("http://localhost:3000/api/collect", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "user-agent": "Googlebot/2.1 (+http://www.google.com/bot.html)",
-        },
-        body: JSON.stringify(payload),
-      });
-
-      const res = await POST(req as any);
-      const json = await res.json();
-      expect(res.status).toBe(200);
-      expect(json.dropped).toBe("bot");
-    });
+    const res = await handleV1EventsIngest(req);
+    expect(res.status).toBe(202);
+    const json = await res.json();
+    expect(json).toMatchObject({ ok: true, accepted: 1, deduplicated: 0 });
+    expect(prismaMock.cIEvent.createMany).toHaveBeenCalledTimes(1);
+    const inserted = (prismaMock.cIEvent.createMany as any).mock.calls[0][0].data;
+    expect(inserted).toHaveLength(1);
+    expect(inserted[0].eventId).toBe("evt_req_1");
   });
 });

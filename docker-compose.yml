@@ -1,0 +1,43 @@
+services:
+  ci-postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ci_user
+      POSTGRES_PASSWORD: ci_password
+      POSTGRES_DB: customer_intelligence
+    ports:
+      - "5433:5432"
+    volumes:
+      - ci_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ci_user -d customer_intelligence"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  ci-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      ci-postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: "3100"
+      CI_DATABASE_URL: "postgresql://ci_user:ci_password@ci-postgres:5432/customer_intelligence"
+      CI_DIRECT_URL: "postgresql://ci_user:ci_password@ci-postgres:5432/customer_intelligence"
+      CI_JWT_SECRET: "${CI_JWT_SECRET:-local-ci-jwt-secret-change-in-production-64chars}"
+      CI_SERVICE_API_KEYS: "${CI_SERVICE_API_KEYS:-ci_local_service_key_123456}"
+      CI_WEBHOOK_SECRETS: "${CI_WEBHOOK_SECRETS:-ci_local_webhook_secret_123456}"
+      CI_INGEST_PUBLIC_KEYS: "${CI_INGEST_PUBLIC_KEYS:-ci_local_public_ingest_123456}"
+      CI_ALLOWED_ORIGINS: "${CI_ALLOWED_ORIGINS:-http://localhost:3000,https://ekorabazaar.in}"
+      CI_CRON_SECRET: "${CI_CRON_SECRET:-ci_local_cron_secret_123456}"
+    ports:
+      - "3100:3100"
+    command: >
+      sh -c "npx prisma migrate deploy && node server.js"
+
+volumes:
+  ci_pg_data:

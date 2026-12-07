@@ -1,1 +1,2 @@
-export { GET, dynamic } from "@/customer-intelligence/api/cron/route";
+export const dynamic = "force-dynamic";
+export { GET } from "@/customer-intelligence/api/cron/route";
