@@ -1,5 +1,6 @@
 import prisma from "@/lib/db";
-import { OrderStatus } from "@prisma/client";
+
+const COMPLETED_STATUSES = ["PAID", "PROCESSING", "SHIPPED", "IN_TRANSIT", "DELIVERED", "COMPLETED"];
 
 export interface FlagMetadata {
   key: string;
@@ -117,321 +118,219 @@ export async function runIntelligenceFlagJobs(): Promise<{
     // Rule 1: high_intent_no_purchase
     // >= 2 tier_pricing_view / add_to_cart in last 7 days, 0 orders placed in last 7 days
     // ------------------------------------------------------------------------
-    const highIntentUsers = await prisma.user.findMany({
-      where: {
-        events: {
-          some: {
-            eventName: { in: ["tier_pricing_view", "add_to_cart"] },
-            createdAt: { gte: sevenDaysAgo },
-          },
-        },
-        orders: {
-          none: {
-            createdAt: { gte: sevenDaysAgo },
-            status: { in: [OrderStatus.PAID, OrderStatus.PROCESSING, OrderStatus.SHIPPED, OrderStatus.DELIVERED] },
-          },
-        },
-      },
-      include: {
-        events: {
-          where: {
-            eventName: { in: ["tier_pricing_view", "add_to_cart"] },
-            createdAt: { gte: sevenDaysAgo },
-          },
-          orderBy: { createdAt: "desc" },
-        },
-      },
-    });
+    const [recentHighIntentEvents, recentTrustEvents, recentTierEvents, shippingFrictionEvents, gstEvents, waEvents, recentOrdersAll, reorderOrders, delayedOrders] = await Promise.all([
+      prisma.cIEvent.findMany({
+        where: { eventName: { in: ["tier_pricing_view", "add_to_cart"] }, ts: { gte: sevenDaysAgo }, customerId: { not: null } },
+        orderBy: { ts: "desc" },
+      }),
+      prisma.cIEvent.findMany({
+        where: { eventName: "coa_click", ts: { gte: fourteenDaysAgo }, customerId: { not: null } },
+        orderBy: { ts: "desc" },
+      }),
+      prisma.cIEvent.findMany({
+        where: { eventName: "quantity_change", ts: { gte: sevenDaysAgo }, customerId: { not: null } },
+        orderBy: { ts: "desc" },
+      }),
+      prisma.cIEvent.findMany({
+        where: { eventName: "shipping_threshold_view", ts: { gte: sevenDaysAgo }, customerId: { not: null } },
+        orderBy: { ts: "desc" },
+      }),
+      prisma.cIEvent.findMany({
+        where: { eventName: { in: ["gst_field_focus", "gst_field_abandon"] }, ts: { gte: sevenDaysAgo }, customerId: { not: null } },
+        orderBy: { ts: "desc" },
+      }),
+      prisma.cIEvent.findMany({
+        where: { eventName: "whatsapp_click", ts: { gte: sevenDaysAgo }, customerId: { not: null } },
+        orderBy: { ts: "desc" },
+      }),
+      prisma.cIOrder.findMany({
+        where: { createdAt: { gte: fourteenDaysAgo }, status: { in: COMPLETED_STATUSES }, externalCustomerId: { not: null } },
+        select: { externalCustomerId: true, createdAt: true },
+      }),
+      prisma.cIOrder.findMany({
+        where: { createdAt: { gte: fortyFiveDaysAgo }, status: { in: COMPLETED_STATUSES }, externalCustomerId: { not: null } },
+        orderBy: { createdAt: "desc" },
+        select: { externalOrderId: true, externalCustomerId: true, totalInr: true, createdAt: true },
+      }),
+      prisma.cIOrder.findMany({
+        where: { status: { in: ["PAID", "PROCESSING"] }, createdAt: { lte: fortyEightHoursAgo }, dispatchedAt: null, externalCustomerId: { not: null } },
+        take: 20,
+      }),
+    ]);
 
-    for (const user of highIntentUsers) {
-      if (user.events.length >= 2) {
-        const evidence = [
-          `Viewed wholesale tier pricing / added to cart ${user.events.length} times in the last 7 days`,
-          `Zero completed orders placed in the last 7 days`,
-          `Most recent interaction: ${user.events[0]?.createdAt.toISOString().split("T")[0]}`,
-        ];
-        flagResults.push({ userId: user.id, flag: "high_intent_no_purchase", evidence });
+    const groupByCustomer = <T extends { customerId: string | null }>(rows: T[]) => {
+      const m = new Map<string, T[]>();
+      for (const r of rows) {
+        if (!r.customerId) continue;
+        const list = m.get(r.customerId) || [];
+        list.push(r);
+        m.set(r.customerId, list);
+      }
+      return m;
+    };
+
+    const ordersInLast7d = new Set(recentOrdersAll.filter((o) => o.createdAt >= sevenDaysAgo).map((o) => o.externalCustomerId!));
+    const ordersInLast14d = new Set(recentOrdersAll.map((o) => o.externalCustomerId!));
+
+    for (const [custId, evts] of groupByCustomer(recentHighIntentEvents)) {
+      if (evts.length >= 2 && !ordersInLast7d.has(custId)) {
+        flagResults.push({
+          userId: custId,
+          flag: "high_intent_no_purchase",
+          evidence: [
+            `Viewed wholesale tier pricing / added to cart ${evts.length} times in the last 7 days`,
+            "Zero completed orders placed in the last 7 days",
+            `Most recent interaction: ${evts[0]?.ts.toISOString().split("T")[0]}`,
+          ],
+        });
         flagCounts.high_intent_no_purchase++;
       }
     }
 
-    // ------------------------------------------------------------------------
-    // Rule 2: trust_hesitant
-    // >= 2 coa_click events in last 14 days, 0 orders in last 14 days
-    // ------------------------------------------------------------------------
-    const trustUsers = await prisma.user.findMany({
-      where: {
-        events: {
-          some: {
-            eventName: "coa_click",
-            createdAt: { gte: fourteenDaysAgo },
-          },
-        },
-        orders: {
-          none: {
-            createdAt: { gte: fourteenDaysAgo },
-            status: { in: [OrderStatus.PAID, OrderStatus.PROCESSING, OrderStatus.SHIPPED, OrderStatus.DELIVERED] },
-          },
-        },
-      },
-      include: {
-        events: {
-          where: { eventName: "coa_click", createdAt: { gte: fourteenDaysAgo } },
-        },
-      },
-    });
-
-    for (const user of trustUsers) {
-      if (user.events.length >= 2) {
-        const evidence = [
-          `Inspected COA / IFRA lab compliance documents ${user.events.length} times in the last 14 days`,
-          `Zero completed orders placed in the last 14 days`,
-          `Indicates quality verification interest without purchase commitment`,
-        ];
-        flagResults.push({ userId: user.id, flag: "trust_hesitant", evidence });
+    for (const [custId, evts] of groupByCustomer(recentTrustEvents)) {
+      if (evts.length >= 2 && !ordersInLast14d.has(custId)) {
+        flagResults.push({
+          userId: custId,
+          flag: "trust_hesitant",
+          evidence: [
+            `Inspected COA / IFRA lab compliance documents ${evts.length} times in the last 14 days`,
+            "Zero completed orders placed in the last 14 days",
+            "Indicates quality verification interest without purchase commitment",
+          ],
+        });
         flagCounts.trust_hesitant++;
       }
     }
 
-    // ------------------------------------------------------------------------
-    // Rule 3: tier_confused
-    // >= 3 quantity_change events in last 7 days without completed orders
-    // ------------------------------------------------------------------------
-    const tierConfusedUsers = await prisma.user.findMany({
-      where: {
-        events: {
-          some: {
-            eventName: "quantity_change",
-            createdAt: { gte: sevenDaysAgo },
-          },
-        },
-        orders: {
-          none: {
-            createdAt: { gte: sevenDaysAgo },
-            status: { in: [OrderStatus.PAID, OrderStatus.PROCESSING, OrderStatus.SHIPPED, OrderStatus.DELIVERED] },
-          },
-        },
-      },
-      include: {
-        events: {
-          where: { eventName: "quantity_change", createdAt: { gte: sevenDaysAgo } },
-        },
-      },
-    });
-
-    for (const user of tierConfusedUsers) {
-      if (user.events.length >= 3) {
-        const evidence = [
-          `Adjusted item quantities ${user.events.length} times across tier thresholds in the last 7 days`,
-          `Did not proceed to completed purchase`,
-          `Buyer likely evaluating custom volume discounts or MOQ pricing slabs`,
-        ];
-        flagResults.push({ userId: user.id, flag: "tier_confused", evidence });
+    for (const [custId, evts] of groupByCustomer(recentTierEvents)) {
+      if (evts.length >= 3 && !ordersInLast7d.has(custId)) {
+        flagResults.push({
+          userId: custId,
+          flag: "tier_confused",
+          evidence: [
+            `Adjusted item quantities ${evts.length} times across tier thresholds in the last 7 days`,
+            "Did not proceed to completed purchase",
+            "Buyer likely evaluating custom volume discounts or MOQ pricing slabs",
+          ],
+        });
         flagCounts.tier_confused++;
       }
     }
 
-    // ------------------------------------------------------------------------
-    // Rule 4: shipping_friction
-    // User triggered shipping_threshold_view with amount_to_free_shipping <= 300, no purchase in 7 days
-    // ------------------------------------------------------------------------
-    const shippingFrictionEvents = await prisma.event.findMany({
-      where: {
-        eventName: "shipping_threshold_view",
-        createdAt: { gte: sevenDaysAgo },
-        userId: { not: null },
-      },
-      include: { user: true },
-      orderBy: { createdAt: "desc" },
-    });
-
     const shippingUsersChecked = new Set<string>();
     for (const evt of shippingFrictionEvents) {
-      if (!evt.userId || shippingUsersChecked.has(evt.userId)) continue;
-      shippingUsersChecked.add(evt.userId);
-
-      const meta = (evt.metadata as any) || {};
-      const amountRemaining = meta.amount_to_free_shipping || 0;
-
-      if (amountRemaining > 0 && amountRemaining <= 300) {
-        // Check if user has since placed an order
-        const recentOrder = await prisma.order.findFirst({
-          where: {
-            customerId: evt.userId,
-            createdAt: { gte: evt.createdAt },
-            status: { in: [OrderStatus.PAID, OrderStatus.PROCESSING, OrderStatus.SHIPPED, OrderStatus.DELIVERED] },
-          },
-        });
-
-        if (!recentOrder) {
-          const evidence = [
+      if (!evt.customerId || shippingUsersChecked.has(evt.customerId)) continue;
+      shippingUsersChecked.add(evt.customerId);
+      const meta = (evt.props as any) || {};
+      const amountRemaining = Number(meta.amount_to_free_shipping || (meta.threshold && meta.cartValue ? meta.threshold - meta.cartValue : 0));
+      const purchasedSince = recentOrdersAll.some((o) => o.externalCustomerId === evt.customerId && o.createdAt >= evt.ts);
+      if (amountRemaining > 0 && amountRemaining <= 300 && !purchasedSince) {
+        flagResults.push({
+          userId: evt.customerId,
+          flag: "shipping_friction",
+          evidence: [
             `Viewed Free Shipping threshold with only ₹${Math.round(amountRemaining)} remaining to qualify`,
-            `Cart total ₹${Math.round(meta.cart_value || 2000 - amountRemaining)} abandoned without purchase`,
-            `High probability of conversion with a low-cost add-on recommendation`,
-          ];
-          flagResults.push({ userId: evt.userId, flag: "shipping_friction", evidence });
-          flagCounts.shipping_friction++;
-        }
+            `Cart total ₹${Math.round(Number(meta.cart_value || meta.cartValue || 2000 - amountRemaining))} abandoned without purchase`,
+            "High probability of conversion with a low-cost add-on recommendation",
+          ],
+        });
+        flagCounts.shipping_friction++;
       }
     }
 
-    // ------------------------------------------------------------------------
-    // Rule 5: gst_checkout_block
-    // User had gst_field_focus or gst_field_abandon without completing purchase in 7 days
-    // ------------------------------------------------------------------------
-    const gstEvents = await prisma.event.findMany({
-      where: {
-        eventName: { in: ["gst_field_focus", "gst_field_abandon"] },
-        createdAt: { gte: sevenDaysAgo },
-        userId: { not: null },
-      },
-      orderBy: { createdAt: "desc" },
-    });
-
     const gstUsersChecked = new Set<string>();
     for (const evt of gstEvents) {
-      if (!evt.userId || gstUsersChecked.has(evt.userId)) continue;
-      gstUsersChecked.add(evt.userId);
-
-      const purchaseSince = await prisma.order.findFirst({
-        where: {
-          customerId: evt.userId,
-          createdAt: { gte: evt.createdAt },
-          status: { in: [OrderStatus.PAID, OrderStatus.PROCESSING, OrderStatus.SHIPPED, OrderStatus.DELIVERED] },
-        },
-      });
-
-      if (!purchaseSince) {
-        const evidence = [
-          `Focused or interacted with the GSTIN / Business Invoicing field in checkout`,
-          `Abandoned checkout flow without completing payment`,
-          `Likely needs assistance with GSTIN verification or B2B invoicing credit`,
-        ];
-        flagResults.push({ userId: evt.userId, flag: "gst_checkout_block", evidence });
+      if (!evt.customerId || gstUsersChecked.has(evt.customerId)) continue;
+      gstUsersChecked.add(evt.customerId);
+      const purchasedSince = recentOrdersAll.some((o) => o.externalCustomerId === evt.customerId && o.createdAt >= evt.ts);
+      if (!purchasedSince) {
+        flagResults.push({
+          userId: evt.customerId,
+          flag: "gst_checkout_block",
+          evidence: [
+            "Focused or interacted with the GSTIN / Business Invoicing field in checkout",
+            "Abandoned checkout flow without completing payment",
+            "Likely needs assistance with GSTIN verification or B2B invoicing credit",
+          ],
+        });
         flagCounts.gst_checkout_block++;
       }
     }
 
-    // ------------------------------------------------------------------------
-    // Rule 6: reorder_due
-    // Customer placed an order between 21 and 45 days ago, 0 orders in last 14 days
-    // ------------------------------------------------------------------------
-    const candidatesForReorder = await prisma.user.findMany({
-      where: {
-        orders: {
-          some: {
-            createdAt: { gte: fortyFiveDaysAgo, lte: twentyOneDaysAgo },
-            status: { in: [OrderStatus.PAID, OrderStatus.PROCESSING, OrderStatus.SHIPPED, OrderStatus.DELIVERED] },
-          },
-          none: {
-            createdAt: { gte: fourteenDaysAgo },
-            status: { in: [OrderStatus.PAID, OrderStatus.PROCESSING, OrderStatus.SHIPPED, OrderStatus.DELIVERED] },
-          },
-        },
-      },
-      include: {
-        orders: {
-          where: {
-            status: { in: [OrderStatus.PAID, OrderStatus.PROCESSING, OrderStatus.SHIPPED, OrderStatus.DELIVERED] },
-          },
-          orderBy: { createdAt: "desc" },
-          take: 1,
-        },
-      },
-    });
-
-    for (const user of candidatesForReorder) {
-      const lastOrder = user.orders[0];
-      if (lastOrder) {
+    const ordersByCust = new Map<string, typeof reorderOrders>();
+    for (const o of reorderOrders) {
+      if (!o.externalCustomerId) continue;
+      const list = ordersByCust.get(o.externalCustomerId) || [];
+      list.push(o);
+      ordersByCust.set(o.externalCustomerId, list);
+    }
+    for (const [custId, custOrders] of ordersByCust) {
+      const hasInWindow = custOrders.some((o) => o.createdAt >= fortyFiveDaysAgo && o.createdAt <= twentyOneDaysAgo);
+      const hasRecent = custOrders.some((o) => o.createdAt >= fourteenDaysAgo);
+      if (hasInWindow && !hasRecent && custOrders[0]) {
+        const lastOrder = custOrders[0];
         const daysAgo = Math.round((now.getTime() - lastOrder.createdAt.getTime()) / (1000 * 60 * 60 * 24));
-        const evidence = [
-          `Last order of ₹${(lastOrder.total / 100).toLocaleString()} placed ${daysAgo} days ago`,
-          `Zero reorders placed in the last 14 days`,
-          `Standard craft maker formulation reorder window is 21–35 days`,
-        ];
-        flagResults.push({ userId: user.id, flag: "reorder_due", evidence });
+        flagResults.push({
+          userId: custId,
+          flag: "reorder_due",
+          evidence: [
+            `Last order of ₹${Number(lastOrder.totalInr).toLocaleString()} placed ${daysAgo} days ago`,
+            "Zero reorders placed in the last 14 days",
+            "Standard craft maker formulation reorder window is 21–35 days",
+          ],
+        });
         flagCounts.reorder_due++;
       }
     }
 
-    // ------------------------------------------------------------------------
-    // Rule 7: whatsapp_diverted
-    // User clicked WhatsApp with inferred_intent in last 7 days
-    // ------------------------------------------------------------------------
-    const waEvents = await prisma.event.findMany({
-      where: {
-        eventName: "whatsapp_click",
-        createdAt: { gte: sevenDaysAgo },
-        userId: { not: null },
-      },
-      orderBy: { createdAt: "desc" },
-    });
-
     const waUsersChecked = new Set<string>();
     for (const evt of waEvents) {
-      if (!evt.userId || waUsersChecked.has(evt.userId)) continue;
-      waUsersChecked.add(evt.userId);
-
-      const meta = (evt.metadata as any) || {};
-      const intent = meta.inferred_intent || meta.inferredIntent || "general_inquiry";
-      const dwell = meta.time_on_page_seconds || meta.timeSpentSeconds || 0;
-      const scrollPct = meta.max_scroll_depth_pct || meta.maxScrollDepthPercent || 0;
-
-      const evidence = [
-        `Diverted to WhatsApp with intent: ${intent.replace(/_/g, " ")}`,
-        `Dwell time before clicking: ${dwell}s, scroll depth: ${scrollPct}%`,
-        `Source product/context: ${meta.product_name || meta.productName || meta.category || "Catalog page"}`,
-      ];
-      flagResults.push({ userId: evt.userId, flag: "whatsapp_diverted", evidence });
+      if (!evt.customerId || waUsersChecked.has(evt.customerId)) continue;
+      waUsersChecked.add(evt.customerId);
+      const meta = (evt.props as any) || {};
+      const intent = String(meta.inferred_intent || meta.inferredIntent || "general_inquiry");
+      const dwell = Number(meta.time_on_page_seconds || meta.timeSpentSeconds || 0);
+      const scrollPct = Number(meta.max_scroll_depth_pct || meta.maxScrollDepthPercent || 0);
+      flagResults.push({
+        userId: evt.customerId,
+        flag: "whatsapp_diverted",
+        evidence: [
+          `Diverted to WhatsApp with intent: ${intent.replace(/_/g, " ")}`,
+          `Dwell time before clicking: ${dwell}s, scroll depth: ${scrollPct}%`,
+          `Source product/context: ${meta.product_name || meta.productName || meta.category || "Catalog page"}`,
+        ],
+      });
       flagCounts.whatsapp_diverted++;
     }
 
-    // ------------------------------------------------------------------------
-    // Rule 8: supplier_dispatch_risk
-    // Orders in PROCESSING or PAID older than 48 hours without dispatch
-    // Link to the user who placed the order so customer success can intervene
-    // ------------------------------------------------------------------------
-    const delayedOrders = await prisma.order.findMany({
-      where: {
-        status: { in: [OrderStatus.PAID, OrderStatus.PROCESSING] },
-        createdAt: { lte: fortyEightHoursAgo },
-        dispatchedAt: null,
-      },
-      include: {
-        customer: true,
-      },
-      take: 20,
-    });
-
     const supplierRiskUsersChecked = new Set<string>();
     for (const order of delayedOrders) {
-      if (supplierRiskUsersChecked.has(order.customerId)) continue;
-      supplierRiskUsersChecked.add(order.customerId);
-
+      if (!order.externalCustomerId || supplierRiskUsersChecked.has(order.externalCustomerId)) continue;
+      supplierRiskUsersChecked.add(order.externalCustomerId);
       const hoursWaiting = Math.round((now.getTime() - order.createdAt.getTime()) / (1000 * 60 * 60));
-      const evidence = [
-        `Order #${order.id.substring(0, 8)} in ${order.status} status for ${hoursWaiting} hours without dispatch`,
-        `Exceeds standard 48-hour dispatch SLA window`,
-        `Customer delivery satisfaction at risk — supplier check required`,
-      ];
-      flagResults.push({ userId: order.customerId, flag: "supplier_dispatch_risk", evidence });
+      flagResults.push({
+        userId: order.externalCustomerId,
+        flag: "supplier_dispatch_risk",
+        evidence: [
+          `Order #${order.externalOrderId.substring(0, 8)} in ${order.status} status for ${hoursWaiting} hours without dispatch`,
+          "Exceeds standard 48-hour dispatch SLA window",
+          "Customer delivery satisfaction at risk — supplier check required",
+        ],
+      });
       flagCounts.supplier_dispatch_risk++;
     }
 
-    // ------------------------------------------------------------------------
-    // Upsert detected flags into CustomerFlag table
-    // ------------------------------------------------------------------------
     for (const item of flagResults) {
       try {
-        await prisma.customerFlag.upsert({
+        await prisma.cICustomerFlag.upsert({
           where: {
-            userId_flag: {
-              userId: item.userId,
+            customerId_flag: {
+              customerId: item.userId,
               flag: item.flag,
             },
           },
           create: {
-            userId: item.userId,
+            customerId: item.userId,
             flag: item.flag,
             evidence: item.evidence,
             resolved: false,
@@ -444,7 +343,7 @@ export async function runIntelligenceFlagJobs(): Promise<{
           },
         });
       } catch (upsertError) {
-        console.warn(`[Intelligence] Upsert error for user ${item.userId} flag ${item.flag}:`, upsertError);
+        console.warn(`[Intelligence] Upsert error for customer ${item.userId} flag ${item.flag}:`, upsertError);
       }
     }
 
@@ -578,16 +477,17 @@ export async function getSessionDropoffAnalytics(): Promise<SessionDropoffAnalyt
   };
 
   try {
-    const events = await prisma.event.findMany({
+    const events = await prisma.cIEvent.findMany({
+      where: { isBot: false },
       select: {
         sessionId: true,
-        userId: true,
+        customerId: true,
         eventName: true,
         productId: true,
-        metadata: true,
-        createdAt: true,
+        props: true,
+        ts: true,
       },
-      orderBy: { createdAt: "asc" },
+      orderBy: { ts: "asc" },
       take: 2500,
     });
 
@@ -621,13 +521,13 @@ export async function getSessionDropoffAnalytics(): Promise<SessionDropoffAnalyt
       if (!s) {
         s = {
           sessionId: evt.sessionId,
-          userId: evt.userId,
+          userId: evt.customerId,
           events: [],
           eventNames: new Set<string>(),
           productsViewed: new Set<string>(),
           productNames: new Set<string>(),
-          firstAt: evt.createdAt,
-          lastAt: evt.createdAt,
+          firstAt: evt.ts,
+          lastAt: evt.ts,
           coaClicks: 0,
           qtyChanges: 0,
           shippingViews: 0,
@@ -639,10 +539,10 @@ export async function getSessionDropoffAnalytics(): Promise<SessionDropoffAnalyt
       }
       s.events.push(evt);
       s.eventNames.add(evt.eventName);
-      if (evt.userId && !s.userId) s.userId = evt.userId;
+      if (evt.customerId && !s.userId) s.userId = evt.customerId;
       if (evt.productId) s.productsViewed.add(evt.productId);
 
-      const meta = evt.metadata && typeof evt.metadata === "object" ? (evt.metadata as any) : {};
+      const meta = evt.props && typeof evt.props === "object" ? (evt.props as any) : {};
       if (meta.productName || meta.product_name) {
         s.productNames.add(String(meta.productName || meta.product_name));
       }
@@ -652,7 +552,7 @@ export async function getSessionDropoffAnalytics(): Promise<SessionDropoffAnalyt
       if (evt.eventName === "whatsapp_click") s.whatsappClicks++;
       if (evt.eventName === "checkout_step_abandon") s.checkoutAbandons++;
       if (evt.eventName === "tier_pricing_view" || evt.eventName === "tier_pricing_hover") s.tierViews++;
-      s.lastAt = evt.createdAt;
+      s.lastAt = evt.ts;
     }
 
     const FAILURE_MODE_LABELS: Record<string, string> = {
@@ -758,7 +658,7 @@ export async function getSessionDropoffAnalytics(): Promise<SessionDropoffAnalyt
 
     let postOrderCount = 0;
     try {
-      postOrderCount = await prisma.customerFlag.count({
+      postOrderCount = await prisma.cICustomerFlag.count({
         where: {
           flag: { in: ["reorder_due", "supplier_dispatch_risk"] },
           resolved: false,
@@ -846,13 +746,16 @@ export async function getSessionDropoffAnalytics(): Promise<SessionDropoffAnalyt
 export const INTERNAL_CUSTOMER_EMAILS = ['prabhleen.kaur1306@gmail.com', 'aryann1217@gmail.com'];
 
 export async function getInternalCustomerIds(): Promise<string[]> {
-  const users = await prisma.user.findMany({
+  const customers = await prisma.cICustomer.findMany({
     where: {
-      OR: INTERNAL_CUSTOMER_EMAILS.map(email => ({
-        email: { equals: email.trim(), mode: 'insensitive' }
-      }))
+      OR: [
+        { isInternal: true },
+        ...INTERNAL_CUSTOMER_EMAILS.map((email) => ({
+          email: { equals: email.trim(), mode: "insensitive" as const },
+        })),
+      ],
     },
-    select: { id: true }
+    select: { externalCustomerId: true },
   });
-  return users.map(u => u.id);
+  return customers.map((c) => c.externalCustomerId);
 }

@@ -1,23 +1,19 @@
 import { NextResponse, NextRequest } from "next/server";
 import { requireAdmin } from "@/lib/auth";
 import prisma from "@/lib/db";
-import { OrderStatus } from "@prisma/client";
 import { getInternalCustomerIds } from "@/customer-intelligence/lib/intelligence";
 
 export const dynamic = "force-dynamic";
 
 // Eligible non-cancelled/non-failed orders
-const COMPLETED_STATUSES: OrderStatus[] = [
+const COMPLETED_STATUSES = [
   "PAID",
   "PROCESSING",
   "SHIPPED",
   "IN_TRANSIT",
-  "DELIVERED"
+  "DELIVERED",
+  "COMPLETED",
 ];
-
-const HIGH_VALUE_THRESHOLD = 1000000; // ₹10,000 in paise
-const INACTIVITY_DAYS = 90;
-const AT_RISK_DAYS = 60;
 
 export async function GET(req: NextRequest) {
   try {
@@ -42,131 +38,125 @@ export async function GET(req: NextRequest) {
     }
 
     const dateFilter = startDate ? { gte: startDate } : undefined;
+    const customerExclusion = internalCustomerIds.length > 0 ? { notIn: internalCustomerIds } : undefined;
 
     // 1. Overall KPIs - Registration vs Orders
-    const [newRegistrations, allRegistrations, periodOrdersAgg] = await Promise.all([
-      prisma.user.count({ where: { role: "CUSTOMER", id: { notIn: internalCustomerIds }, createdAt: dateFilter } }),
-      prisma.user.count({ where: { role: "CUSTOMER", id: { notIn: internalCustomerIds } } }),
-      prisma.order.aggregate({
-        _sum: { total: true },
-        _count: { id: true },
-        where: { status: { in: COMPLETED_STATUSES }, customerId: { notIn: internalCustomerIds }, createdAt: dateFilter }
-      })
+    const [newRegistrations, allRegistrations, periodOrdersAgg, allCustomerOrderStats] = await Promise.all([
+      prisma.cICustomer.count({
+        where: { role: "CUSTOMER", deletedAt: null, externalCustomerId: customerExclusion, createdAt: dateFilter },
+      }),
+      prisma.cICustomer.count({
+        where: { role: "CUSTOMER", deletedAt: null, externalCustomerId: customerExclusion },
+      }),
+      prisma.cIOrder.aggregate({
+        _sum: { totalInr: true },
+        _count: { externalOrderId: true },
+        where: {
+          status: { in: COMPLETED_STATUSES },
+          isSynthetic: false,
+          externalCustomerId: customerExclusion,
+          createdAt: dateFilter,
+        },
+      }),
+      prisma.cIOrder.groupBy({
+        by: ["externalCustomerId"],
+        _count: { externalOrderId: true },
+        _sum: { totalInr: true },
+        _max: { createdAt: true },
+        _min: { createdAt: true },
+        where: {
+          status: { in: COMPLETED_STATUSES },
+          isSynthetic: false,
+          externalCustomerId: internalCustomerIds.length > 0
+            ? { not: null, notIn: internalCustomerIds }
+            : { not: null },
+        },
+      }),
     ]);
 
-    // 2. Fetch all lifetime customer grouping to calculate precise segments
-    const allCustomerOrderStats = await prisma.order.groupBy({
-      by: ["customerId"],
-      _count: { id: true },
-      _sum: { total: true },
-      _max: { createdAt: true },
-      _min: { createdAt: true },
-      where: { 
-        status: { in: COMPLETED_STATUSES },
-        customerId: { notIn: internalCustomerIds }
-      }
-    });
-
     const activeCustomersLifetime = allCustomerOrderStats.length;
-    const neverPurchased = allRegistrations - activeCustomersLifetime;
+    const neverPurchased = Math.max(0, allRegistrations - activeCustomersLifetime);
 
-    let newCustomersCount = 0; // Just for period context (KPI)
-    
-    // Mutually Exclusive Segments
+    let newCustomersCount = 0;
     let countNewSegment = 0;
     let countActiveRepeatSegment = 0;
     let countAtRiskSegment = 0;
     let countInactiveSegment = 0;
-    let countNeverPurchased = neverPurchased; // Derived directly above
+    const countNeverPurchased = neverPurchased;
 
     let activeCustomersInPeriod = 0;
-    let repeatCustomersCount = 0; // Total lifetime repeats (just for rate)
+    let repeatCustomersCount = 0;
+    const currentTime = Date.now();
 
-    const currentTime = new Date().getTime();
-
-    // Calculate segments exactly as defined
     for (const stats of allCustomerOrderStats) {
       const firstOrderTime = stats._min.createdAt ? stats._min.createdAt.getTime() : 0;
       const lastOrderTime = stats._max.createdAt ? stats._max.createdAt.getTime() : 0;
-      const orderCount = stats._count.id;
-      
+      const orderCount = stats._count.externalOrderId;
+
       const recencyDays = Math.floor((currentTime - lastOrderTime) / (1000 * 3600 * 24));
       const daysSinceFirst = Math.floor((currentTime - firstOrderTime) / (1000 * 3600 * 24));
 
-      // Is "New Customer" in selected period? (Not the primary segment, just a KPI)
       if (!startDate || firstOrderTime >= startDate.getTime()) {
         newCustomersCount++;
       }
-
-      // Did they purchase in this period?
       if (!startDate || lastOrderTime >= startDate.getTime()) {
         activeCustomersInPeriod++;
       }
-
       if (orderCount >= 2) {
         repeatCustomersCount++;
       }
 
-      // --------------------------------------------------
-      // MUTUALLY EXCLUSIVE LIFETIME SEGMENTS (For the UI)
-      // --------------------------------------------------
       if (recencyDays > 90) {
         countInactiveSegment++;
       } else if (recencyDays > 60) {
         countAtRiskSegment++;
+      } else if (daysSinceFirst <= 30) {
+        countNewSegment++;
       } else {
-        // Recency <= 60
-        if (daysSinceFirst <= 30) {
-          countNewSegment++;
-        } else {
-          // If first order is older than 30 days, they are active. 
-          // If they have 2+ orders, they are repeat. We group these as "Active / Repeat".
-          countActiveRepeatSegment++;
-        }
+        countActiveRepeatSegment++;
       }
     }
 
-    const totalRevenue = periodOrdersAgg._sum.total || 0;
-    const totalOrders = periodOrdersAgg._count.id;
+    const totalRevenue = Math.round(Number(periodOrdersAgg._sum.totalInr || 0) * 100);
+    const totalOrders = periodOrdersAgg._count.externalOrderId;
     const avgOrderValue = totalOrders > 0 ? totalRevenue / totalOrders : 0;
     const ordersPerCustomer = activeCustomersInPeriod > 0 ? totalOrders / activeCustomersInPeriod : 0;
-    
-    // Repeat Purchase Rate: out of all lifetime customers who have purchased, how many bought 2+ times
     const repeatPurchaseRate = activeCustomersLifetime > 0 ? (repeatCustomersCount / activeCustomersLifetime) * 100 : 0;
 
     // 3. Charts: Revenue & Orders over time
-    const orders = await prisma.order.findMany({
-      where: { 
+    const orders = await prisma.cIOrder.findMany({
+      where: {
         status: { in: COMPLETED_STATUSES },
-        customerId: { notIn: internalCustomerIds },
-        createdAt: dateFilter 
+        isSynthetic: false,
+        externalCustomerId: customerExclusion,
+        createdAt: dateFilter,
       },
-      select: { total: true, createdAt: true, customerId: true },
-      orderBy: { createdAt: 'asc' }
+      select: { totalInr: true, createdAt: true, externalCustomerId: true },
+      orderBy: { createdAt: "asc" },
     });
 
     const chartDataMap = new Map<string, { date: string; revenue: number; orders: number; uniqueCustomers: Set<string> }>();
     const isDaily = period === "7d" || period === "30d" || period === "90d";
-    
+
     for (const o of orders) {
-      const dateKey = isDaily 
-        ? o.createdAt.toISOString().split("T")[0] // YYYY-MM-DD
-        : o.createdAt.toISOString().substring(0, 7); // YYYY-MM
-        
+      const dateKey = isDaily
+        ? o.createdAt.toISOString().split("T")[0]
+        : o.createdAt.toISOString().substring(0, 7);
+
       if (!chartDataMap.has(dateKey)) {
         chartDataMap.set(dateKey, { date: dateKey, revenue: 0, orders: 0, uniqueCustomers: new Set() });
       }
       const point = chartDataMap.get(dateKey)!;
-      point.revenue += o.total;
+      point.revenue += Math.round(Number(o.totalInr) * 100);
       point.orders += 1;
-      point.uniqueCustomers.add(o.customerId);
+      if (o.externalCustomerId) point.uniqueCustomers.add(o.externalCustomerId);
     }
 
-    const chartData = Array.from(chartDataMap.values()).map(p => ({
+    const chartData = Array.from(chartDataMap.values()).map((p) => ({
       date: p.date,
       revenue: p.revenue,
       orders: p.orders,
-      activeCustomers: p.uniqueCustomers.size
+      activeCustomers: p.uniqueCustomers.size,
     }));
 
     return NextResponse.json({
@@ -180,16 +170,16 @@ export async function GET(req: NextRequest) {
         totalRevenue,
         avgOrderValue,
         ordersPerCustomer,
-        repeatPurchaseRate
+        repeatPurchaseRate,
       },
       segments: {
         new: countNewSegment,
         activeRepeat: countActiveRepeatSegment,
         inactive: countInactiveSegment,
         atRisk: countAtRiskSegment,
-        neverPurchased: countNeverPurchased
+        neverPurchased: countNeverPurchased,
       },
-      chartData
+      chartData,
     });
   } catch (err: any) {
     console.error("[Intelligence Analytics API Error]:", err);

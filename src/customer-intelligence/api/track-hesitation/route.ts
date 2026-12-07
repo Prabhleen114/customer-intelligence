@@ -16,13 +16,16 @@ export async function POST(req: Request) {
 
     console.log(`[HESITATION TRACKED] Type: ${type} | URL: ${url} | Data:`, data);
 
-    // Persist the validated event (e.g., to a generic Event table).
-    await prisma.event.create({
+    await prisma.cIEvent.create({
       data: {
-        userId: "anonymous",
+        eventId: `hes_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`,
+        ts: new Date(),
+        anonymousId: "anon_hesitation",
         sessionId: "anonymous",
+        customerId: null,
         eventName: "HESITATION_EVENT",
-        metadata: {
+        pagePath: url || "/",
+        props: {
           hesitationType: type,
           url,
           ...data,

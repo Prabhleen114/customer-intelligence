@@ -140,17 +140,17 @@ export async function getLiveSessionInspection(
 
   if (sessionData.customer_id && (!customerPhone || customerName === "Guest Visitor")) {
     try {
-      const user = await prisma.user.findUnique({
-        where: { id: sessionData.customer_id },
-        select: { name: true, phone: true, email: true },
+      const customer = await prisma.cICustomer.findUnique({
+        where: { externalCustomerId: sessionData.customer_id },
+        select: { name: true, phone: true, email: true, deletedAt: true },
       });
-      if (user) {
-        if (user.name) customerName = user.name;
-        if (user.phone) customerPhone = user.phone;
-        if (user.email) customerEmail = user.email;
+      if (customer && !customer.deletedAt) {
+        if (customer.name) customerName = customer.name;
+        if (customer.phone) customerPhone = customer.phone;
+        if (customer.email) customerEmail = customer.email;
       }
     } catch {
-      // Ignore user lookup fail
+      // Ignore customer lookup fail
     }
   }
 

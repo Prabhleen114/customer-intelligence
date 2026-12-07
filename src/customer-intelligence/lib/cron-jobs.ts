@@ -38,15 +38,18 @@ export async function runSessionizerJob() {
   }
 
   // Fetch recent purchases to determine recovery within 7 days
-  const recentPurchases = await prisma.order.findMany({
+  const recentPurchases = await prisma.cIOrder.findMany({
     where: {
       createdAt: { gte: since },
-      status: { in: ["PAID", "PROCESSING", "SHIPPED", "DELIVERED"] },
+      status: { in: ["PAID", "PROCESSING", "SHIPPED", "DELIVERED", "COMPLETED"] },
+      externalCustomerId: { not: null },
     },
-    select: { customerId: true, createdAt: true },
+    select: { externalCustomerId: true, createdAt: true },
   });
 
-  const purchasedUserIds = new Set(recentPurchases.map((o) => o.customerId));
+  const purchasedUserIds = new Set(
+    recentPurchases.map((o) => o.externalCustomerId).filter(Boolean) as string[]
+  );
 
   let processedCount = 0;
 

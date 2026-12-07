@@ -28,66 +28,65 @@ export async function GET(req: NextRequest) {
     }
 
     if (searchQuery.trim()) {
-      whereClause.user = {
-        OR: [
-          { email: { contains: searchQuery.trim(), mode: "insensitive" } },
-          {
-            addresses: {
-              some: {
-                OR: [
-                  { name: { contains: searchQuery.trim(), mode: "insensitive" } },
-                  { phone: { contains: searchQuery.trim() } },
-                ],
-              },
-            },
-          },
-        ],
-      };
+      const matchedCustomers = await prisma.cICustomer.findMany({
+        where: {
+          deletedAt: null,
+          OR: [
+            { email: { contains: searchQuery.trim(), mode: "insensitive" } },
+            { name: { contains: searchQuery.trim(), mode: "insensitive" } },
+            { phone: { contains: searchQuery.trim() } },
+          ],
+        },
+        select: { externalCustomerId: true },
+        take: 100,
+      });
+      whereClause.customerId = { in: matchedCustomers.map((c) => c.externalCustomerId) };
     }
 
     const [flags, totalCount, pendingCount, resolvedCount, dropoffAnalytics] = await Promise.all([
-      prisma.customerFlag.findMany({
+      prisma.cICustomerFlag.findMany({
         where: whereClause,
-        include: {
-          user: {
-            select: {
-              id: true,
-              email: true,
-              role: true,
-              addresses: {
-                take: 1,
-                orderBy: { createdAt: "desc" },
-                select: {
-                  name: true,
-                  phone: true,
-                  city: true,
-                  state: true,
-                },
-              },
-              orders: {
-                select: {
-                  id: true,
-                  total: true,
-                  status: true,
-                  createdAt: true,
-                },
-                orderBy: { createdAt: "desc" },
-                take: 2,
-              },
-            },
-          },
-        },
         orderBy: { lastUpdatedAt: "desc" },
         take: 100,
       }),
-      prisma.customerFlag.count(),
-      prisma.customerFlag.count({ where: { resolved: false } }),
-      prisma.customerFlag.count({ where: { resolved: true } }),
+      prisma.cICustomerFlag.count(),
+      prisma.cICustomerFlag.count({ where: { resolved: false } }),
+      prisma.cICustomerFlag.count({ where: { resolved: true } }),
       getSessionDropoffAnalytics(),
     ]);
 
+    const customerIds = Array.from(new Set(flags.map((f) => f.customerId)));
+    const [customersList, recentOrdersList] = customerIds.length
+      ? await Promise.all([
+          prisma.cICustomer.findMany({
+            where: { externalCustomerId: { in: customerIds }, deletedAt: null },
+          }),
+          prisma.cIOrder.findMany({
+            where: { externalCustomerId: { in: customerIds } },
+            orderBy: { createdAt: "desc" },
+            take: 200,
+          }),
+        ])
+      : [[], []];
+
+    const customerMap = new Map(customersList.map((c) => [c.externalCustomerId, c]));
+    const ordersByCust = new Map<string, Array<{ id: string; total: number; status: string; createdAt: Date }>>();
+    for (const o of recentOrdersList) {
+      if (!o.externalCustomerId) continue;
+      const list = ordersByCust.get(o.externalCustomerId) || [];
+      if (list.length < 2) {
+        list.push({
+          id: o.externalOrderId,
+          total: Math.round(Number(o.totalInr) * 100),
+          status: o.status,
+          createdAt: o.createdAt,
+        });
+        ordersByCust.set(o.externalCustomerId, list);
+      }
+    }
+
     // Format flags with definitions and human-readable metadata
-    const formattedFlags = flags.map((item: any) => {
+    const formattedFlags = flags.map((item) => {
       const def = FLAG_DEFINITIONS[item.flag] || {
         key: item.flag,
         label: item.flag.replace(/_/g, " "),
@@ -97,10 +96,10 @@ export async function GET(req: NextRequest) {
         category: "other",
       };
 
-      const primaryAddress = item.user.addresses[0];
-      const customerName = primaryAddress?.name || item.user.email.split("@")[0];
-      const customerPhone = primaryAddress?.phone || "N/A";
-      const customerLocation = primaryAddress ? `${primaryAddress.city}, ${primaryAddress.state}` : "Unknown";
+      const cust = customerMap.get(item.customerId);
+      const customerName = cust?.name || cust?.email?.split("@")[0] || item.customerId;
+      const customerPhone = cust?.phone || "N/A";
+      const customerLocation = cust?.city && cust?.state ? `${cust.city}, ${cust.state}` : "Unknown";
 
       const evidence: string[] = Array.isArray(item.evidence)
         ? (item.evidence as any[]).map((e) => String(e))
@@ -113,8 +112,8 @@ export async function GET(req: NextRequest) {
         : `Hi ${customerName}, this is the Ekora Wholesale team. We wanted to reach out regarding your recent activity on our platform. How can we help?`;
 
       return {
-        id: `${item.userId}_${item.flag}`,
-        userId: item.userId,
+        id: `${item.customerId}_${item.flag}`,
+        userId: item.customerId,
         flag: item.flag,
         flagMeta: def,
         evidence,
@@ -124,11 +123,11 @@ export async function GET(req: NextRequest) {
         waTemplate,
         customer: {
           name: customerName,
-          email: item.user.email,
+          email: cust?.email || "",
           phone: customerPhone,
           location: customerLocation,
-          role: item.user.role,
-          recentOrders: item.user.orders,
+          role: cust?.role || "CUSTOMER",
+          recentOrders: ordersByCust.get(item.customerId) || [],
         },
       };
     });

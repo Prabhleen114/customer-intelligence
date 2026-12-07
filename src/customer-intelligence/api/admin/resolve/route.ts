@@ -15,10 +15,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "userId and flag are required" }, { status: 400 });
     }
 
-    const updated = await prisma.customerFlag.update({
+    const updated = await prisma.cICustomerFlag.update({
       where: {
-        userId_flag: {
-          userId,
+        customerId_flag: {
+          customerId: userId,
           flag,
         },
       },

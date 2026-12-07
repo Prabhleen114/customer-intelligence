@@ -117,15 +117,27 @@ class CustomerIntelligenceStore {
     }
   }
 
-  // Refresh standing flags using real orders from database
+  // Refresh standing flags using real orders from CI database
   public async refreshRealCustomerFlags() {
     try {
-      const orders = await prisma.order.findMany({
-        where: { paymentStatus: "CAPTURED" },
-        include: { customer: true },
+      const orders = await prisma.cIOrder.findMany({
+        where: {
+          status: { in: ["PAID", "PROCESSING", "SHIPPED", "DELIVERED", "COMPLETED"] },
+          externalCustomerId: { not: null },
+        },
         orderBy: { createdAt: "desc" },
         take: 100,
       });
+
+      const customerIds = Array.from(
+        new Set(orders.map((o) => o.externalCustomerId).filter(Boolean) as string[])
+      );
+      const customers = customerIds.length
+        ? await prisma.cICustomer.findMany({
+            where: { externalCustomerId: { in: customerIds }, deletedAt: null },
+          })
+        : [];
+      const customerMap = new Map(customers.map((c) => [c.externalCustomerId, c]));
 
       const ordersByCustomer: Record<
         string,
@@ -133,15 +145,16 @@ class CustomerIntelligenceStore {
       > = {};
 
       for (const ord of orders) {
-        if (!ordersByCustomer[ord.customerId]) {
-          ordersByCustomer[ord.customerId] = {
-            customer: ord.customer,
+        if (!ord.externalCustomerId) continue;
+        if (!ordersByCustomer[ord.externalCustomerId]) {
+          ordersByCustomer[ord.externalCustomerId] = {
+            customer: customerMap.get(ord.externalCustomerId) || null,
             orders: [],
           };
         }
-        ordersByCustomer[ord.customerId].orders.push({
-          id: ord.id,
-          total: ord.total,
+        ordersByCustomer[ord.externalCustomerId].orders.push({
+          id: ord.externalOrderId,
+          total: Math.round(Number(ord.totalInr) * 100),
           createdAt: ord.createdAt,
         });
       }

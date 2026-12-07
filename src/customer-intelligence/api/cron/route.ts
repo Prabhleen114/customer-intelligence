@@ -1,20 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { runIntelligenceFlagJobs } from "@/customer-intelligence/lib/intelligence";
 import { runAllIntelligenceCronJobs } from "@/customer-intelligence/lib/cron-jobs";
+import { verifyCronSecret } from "@/lib/security";
 
 export const dynamic = "force-dynamic";
 
-/**
- * Vercel Cron route — runs every hour automatically.
- * Secured with CRON_SECRET env var so only Vercel's scheduler can trigger it.
- * Schedule: "0 * * * *" (see vercel.json)
- */
 export async function GET(req: NextRequest) {
-  // Verify the request is from Vercel's cron scheduler or admin
-  const authHeader = req.headers.get("authorization");
-  const expectedSecret = process.env.CRON_SECRET;
-
-  if (expectedSecret && authHeader !== `Bearer ${expectedSecret}`) {
+  if (!verifyCronSecret(req)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
