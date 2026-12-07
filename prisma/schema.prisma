@@ -1,0 +1,277 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model CIAdminUser {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  name         String?
+  role         String   @default("ADMIN")
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  @@map("ci_admin_users")
+}
+
+model CIWebhookDelivery {
+  idempotencyKey String   @id @map("idempotency_key")
+  eventType      String   @map("event_type")
+  occurredAt     DateTime @map("occurred_at")
+  receivedAt     DateTime @default(now()) @map("received_at")
+
+  @@index([eventType, receivedAt])
+  @@map("ci_webhook_deliveries")
+}
+
+model CICustomer {
+  externalCustomerId String    @id @map("external_customer_id")
+  email              String?
+  phone              String?
+  name               String?
+  businessName       String?   @map("business_name")
+  city               String?
+  state              String?
+  role               String    @default("CUSTOMER")
+  isInternal         Boolean   @default(false) @map("is_internal")
+  lastOccurredAt     DateTime? @map("last_occurred_at")
+  deletedAt          DateTime? @map("deleted_at")
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
+
+  @@index([email])
+  @@index([phone])
+  @@map("ci_customers")
+}
+
+model CIOrder {
+  externalOrderId    String        @id @map("external_order_id")
+  externalCustomerId String?       @map("external_customer_id")
+  externalSellerId   String?       @map("external_seller_id")
+  status             String
+  customerType       String?       @map("customer_type")
+  currency           String        @default("INR")
+  totalInr           Decimal       @map("total_inr") @db.Decimal(12, 2)
+  gstInr             Decimal       @default(0) @map("gst_inr") @db.Decimal(12, 2)
+  refundInr          Decimal       @default(0) @map("refund_inr") @db.Decimal(12, 2)
+  grossMarginInr     Decimal?      @map("gross_margin_inr") @db.Decimal(12, 2)
+  orderSource        String?       @default("website") @map("order_source")
+  dispatchedAt       DateTime?     @map("dispatched_at")
+  cancelReason       String?       @map("cancel_reason")
+  isSynthetic        Boolean       @default(false) @map("is_synthetic")
+  lastOccurredAt     DateTime      @map("last_occurred_at")
+  createdAt          DateTime      @default(now()) @map("created_at")
+  updatedAt          DateTime      @updatedAt @map("updated_at")
+  items              CIOrderItem[]
+
+  @@index([externalCustomerId, createdAt(sort: Desc)])
+  @@index([status, createdAt(sort: Desc)])
+  @@map("ci_orders")
+}
+
+model CIOrderItem {
+  id                BigInt  @id @default(autoincrement())
+  externalOrderId   String  @map("external_order_id")
+  externalProductId String  @map("external_product_id")
+  externalSellerId  String? @map("external_seller_id")
+  quantity          Int
+  unitPriceInr      Decimal @map("unit_price_inr") @db.Decimal(12, 2)
+
+  order CIOrder @relation(fields: [externalOrderId], references: [externalOrderId], onDelete: Cascade)
+
+  @@index([externalOrderId])
+  @@index([externalProductId])
+  @@map("ci_order_items")
+}
+
+model CICatalogItem {
+  externalProductId String    @id @map("external_product_id")
+  externalSellerId  String?   @map("external_seller_id")
+  sellerName        String?   @map("seller_name")
+  title             String?
+  category          String?
+  priceInr          Decimal?  @map("price_inr") @db.Decimal(12, 2)
+  stock             Int?
+  hasCoaDoc         Boolean   @default(false) @map("has_coa_doc")
+  hasPhotos         Boolean   @default(false) @map("has_photos")
+  isActive          Boolean   @default(true) @map("is_active")
+  lastOccurredAt    DateTime? @map("last_occurred_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  @@index([externalSellerId])
+  @@map("ci_catalog_items")
+}
+
+model CIEvent {
+  eventId        String   @id @map("event_id")
+  ts             DateTime
+  anonymousId    String   @map("anonymous_id")
+  sessionId      String   @map("session_id")
+  customerId     String?  @map("customer_id")
+  accountId      String?  @map("account_id")
+  customerType   String?  @map("customer_type")
+  eventName      String   @map("event_name")
+  productId      String?  @map("product_id")
+  orderId        String?  @map("order_id")
+  pagePath       String?  @map("page_path")
+  device         String?
+  utm            Json?
+  props          Json?
+  consentGranted Boolean  @default(true) @map("consent_granted")
+  isBot          Boolean  @default(false) @map("is_bot")
+  isInternal     Boolean  @default(false) @map("is_internal")
+  isSynthetic    Boolean  @default(false) @map("is_synthetic")
+
+  @@index([sessionId, ts])
+  @@index([eventName, ts])
+  @@index([anonymousId, ts])
+  @@index([customerId, ts])
+  @@map("ci_events")
+}
+
+model CIIdentityLink {
+  anonymousId String   @map("anonymous_id")
+  customerId  String   @map("customer_id")
+  linkedAt    DateTime @default(now()) @map("linked_at")
+
+  @@id([anonymousId, customerId])
+  @@index([customerId])
+  @@map("ci_identity_links")
+}
+
+model CISession {
+  sessionId   String   @id @map("session_id")
+  visitorKey  String   @map("visitor_key")
+  startedAt   DateTime @map("started_at")
+  endedAt     DateTime @map("ended_at")
+  source      String?
+  device      String?
+  pages       Int      @default(0)
+  maxStage    String?  @map("max_stage")
+  cartValue   Decimal? @map("cart_value") @db.Decimal(12, 2)
+  hadError    Boolean  @default(false) @map("had_error")
+  isLost      Boolean  @default(false) @map("is_lost")
+  isRecovered Boolean? @map("is_recovered")
+
+  diagnosis CISessionDiagnosis?
+
+  @@index([visitorKey, startedAt])
+  @@index([isLost, startedAt])
+  @@map("ci_sessions")
+}
+
+model CICustomerFeature {
+  visitorKey        String    @id @map("visitor_key")
+  sessions30d       Int       @default(0) @map("sessions_30d")
+  productViews30d   Int       @default(0) @map("product_views_30d")
+  carts30d          Int       @default(0) @map("carts_30d")
+  checkouts30d      Int       @default(0) @map("checkouts_30d")
+  ordersTotal       Int       @default(0) @map("orders_total")
+  lastOrderAt       DateTime? @map("last_order_at")
+  avgOrderValue     Decimal?  @map("avg_order_value") @db.Decimal(12, 2)
+  coaClicks30d      Int       @default(0) @map("coa_clicks_30d")
+  whatsappClicks30d Int       @default(0) @map("whatsapp_clicks_30d")
+  updatedAt         DateTime  @default(now()) @map("updated_at")
+
+  @@map("ci_customer_features")
+}
+
+model CIProductDaily {
+  day              DateTime @db.Date
+  productId        String   @map("product_id")
+  views            Int      @default(0)
+  carts            Int      @default(0)
+  purchases        Int      @default(0)
+  unitsSold        Int      @default(0) @map("units_sold")
+  searches         Int      @default(0)
+  noResultSearches Int      @default(0) @map("no_result_searches")
+  oosViews         Int      @default(0) @map("oos_views")
+  requests         Int      @default(0)
+  whatsappClicks   Int      @default(0) @map("whatsapp_clicks")
+
+  @@id([day, productId])
+  @@index([productId, day])
+  @@map("ci_product_daily")
+}
+
+model CISessionDiagnosis {
+  sessionId   String    @id @map("session_id")
+  cause       String
+  confidence  String
+  evidence    Json
+  ruleVersion String    @map("rule_version")
+  diagnosedAt DateTime  @default(now()) @map("diagnosed_at")
+  handled     Boolean   @default(false)
+  handledAt   DateTime? @map("handled_at")
+  handledBy   String?   @map("handled_by")
+
+  session CISession @relation(fields: [sessionId], references: [sessionId], onDelete: Cascade)
+
+  @@index([cause, diagnosedAt])
+  @@index([handled, diagnosedAt])
+  @@map("ci_session_diagnosis")
+}
+
+model CIAction {
+  actionId   BigInt    @id @default(autoincrement()) @map("action_id")
+  visitorKey String    @map("visitor_key")
+  cause      String
+  actionType String    @map("action_type")
+  inHoldout  Boolean   @default(false) @map("in_holdout")
+  status     String    @default("suggested")
+  createdAt  DateTime  @default(now()) @map("created_at")
+  handledBy  String?   @map("handled_by")
+  handledAt  DateTime? @map("handled_at")
+
+  outcome CIOutcome?
+
+  @@index([visitorKey, createdAt])
+  @@index([status, createdAt])
+  @@map("ci_actions")
+}
+
+model CIOutcome {
+  actionId    BigInt    @id @map("action_id")
+  purchased   Boolean   @default(false)
+  orderValue  Decimal?  @map("order_value") @db.Decimal(12, 2)
+  grossMargin Decimal?  @map("gross_margin") @db.Decimal(12, 2)
+  windowEnd   DateTime? @map("window_end")
+
+  action CIAction @relation(fields: [actionId], references: [actionId], onDelete: Cascade)
+
+  @@map("ci_outcomes")
+}
+
+model CISupplierHealth {
+  sellerId        String   @map("seller_id")
+  productId       String   @map("product_id")
+  avgDispatchDays Decimal  @map("avg_dispatch_days") @db.Decimal(6, 2)
+  cancelRate      Decimal  @map("cancel_rate") @db.Decimal(6, 4)
+  stockoutDays30d Int      @map("stockout_days_30d")
+  isFlagged       Boolean  @default(false) @map("is_flagged")
+  hasCoaDoc       Boolean  @default(false) @map("has_coa_doc")
+  listingScore    Int      @default(0) @map("listing_score")
+  updatedAt       DateTime @default(now()) @map("updated_at")
+
+  @@id([sellerId, productId])
+  @@index([isFlagged])
+  @@map("ci_supplier_health")
+}
+
+model CICustomerFlag {
+  customerId      String   @map("customer_id")
+  flag            String
+  evidence        Json
+  firstDetectedAt DateTime @default(now()) @map("first_detected_at")
+  lastUpdatedAt   DateTime @default(now()) @map("last_updated_at")
+  resolved        Boolean  @default(false)
+
+  @@id([customerId, flag])
+  @@index([flag, resolved])
+  @@map("ci_customer_flags")
+}
