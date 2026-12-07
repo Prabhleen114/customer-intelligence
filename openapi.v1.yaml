@@ -1,0 +1,429 @@
+openapi: 3.1.0
+info:
+  title: Customer Intelligence External Service API
+  version: 1.1.0
+  description: >
+    Standalone behavioral analytics, order intelligence, and retention service API.
+    Treated as a third-party external API by Ekora Bazaar. All writes are idempotent
+    and order/customer/catalog webhooks enforce occurred_at stale-update protection.
+
+servers:
+  - url: https://ci.ekorabazaar.in
+    description: Production Customer Intelligence service
+  - url: http://localhost:3100
+    description: Local standalone development server
+
+components:
+  securitySchemes:
+    ServiceBearer:
+      type: http
+      scheme: bearer
+      description: Rotatable service API key (`Authorization: Bearer <key>` or `X-CI-Api-Key`).
+    HmacSignature:
+      type: apiKey
+      in: header
+      name: X-Signature
+      description: 'Required with X-Signature-Timestamp (5m replay window): sha256=HMAC_SHA256(secret, "{ts}.{rawBody}")'
+    PublicIngestKey:
+      type: apiKey
+      in: header
+      name: X-CI-Ingest-Key
+      description: Write-only browser ingest key paired with allowed CORS Origin.
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [ok, error]
+      properties:
+        ok: { type: boolean, const: false }
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            request_id: { type: string }
+
+    HealthResponse:
+      type: object
+      required: [ok, status, service, timestamp]
+      properties:
+        ok: { type: boolean }
+        status: { type: string, enum: [ok, degraded] }
+        service: { type: string, const: customer-intelligence }
+        db: { type: string, enum: [connected, unavailable] }
+        timestamp: { type: string, format: date-time }
+
+    TelemetryEvent:
+      type: object
+      required: [event_id, ts, anonymous_id, session_id, event_name]
+      properties:
+        event_id: { type: string, minLength: 4, maxLength: 128 }
+        ts: { type: string, format: date-time }
+        anonymous_id: { type: string, minLength: 2, maxLength: 128 }
+        session_id: { type: string, minLength: 2, maxLength: 128 }
+        customer_id: { type: ["string", "null"], maxLength: 128 }
+        account_id: { type: ["string", "null"], maxLength: 128 }
+        customer_type: { type: string, enum: [b2b, b2c, unknown] }
+        event_name: { type: string, minLength: 2, maxLength: 64 }
+        product_id: { type: ["string", "null"], maxLength: 128 }
+        order_id: { type: ["string", "null"], maxLength: 128 }
+        page_path: { type: string, maxLength: 512 }
+        device: { type: string, enum: [mobile, desktop, tablet, unknown] }
+        utm: { type: object, additionalProperties: true }
+        props: { type: object, additionalProperties: true }
+        is_synthetic: { type: boolean, default: false }
+        consent_granted: { type: boolean, default: true }
+
+    IngestBatchRequest:
+      type: object
+      required: [events]
+      properties:
+        consent_granted: { type: boolean, default: true }
+        events:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: { $ref: "#/components/schemas/TelemetryEvent" }
+
+    IngestBatchResponse:
+      type: object
+      required: [ok, accepted, deduplicated]
+      properties:
+        ok: { type: boolean, const: true }
+        accepted: { type: integer, minimum: 0 }
+        deduplicated: { type: integer, minimum: 0 }
+
+    WebhookAckResponse:
+      type: object
+      required: [ok, applied, deduplicated, stale]
+      properties:
+        ok: { type: boolean, const: true }
+        applied: { type: boolean }
+        deduplicated: { type: boolean }
+        stale: { type: boolean }
+        reason: { type: string }
+
+    OrderWebhookItem:
+      type: object
+      required: [external_product_id, quantity, unit_price_inr]
+      properties:
+        external_product_id: { type: string }
+        external_seller_id: { type: ["string", "null"] }
+        quantity: { type: integer, minimum: 1 }
+        unit_price_inr: { type: number }
+
+    OrderWebhookRequest:
+      type: object
+      required: [idempotency_key, event_type, occurred_at, order]
+      properties:
+        idempotency_key: { type: string, minLength: 4, maxLength: 160 }
+        event_type:
+          type: string
+          enum:
+            - order.created
+            - order.paid
+            - order.dispatched
+            - order.delivered
+            - order.cancelled
+            - order.refunded
+        occurred_at:
+          type: string
+          format: date-time
+          description: Monotonic event timestamp; updates older than stored lastOccurredAt are rejected cleanly with stale=true.
+        order:
+          type: object
+          required: [external_order_id, status, total_inr]
+          properties:
+            external_order_id: { type: string }
+            external_customer_id: { type: ["string", "null"] }
+            external_seller_id: { type: ["string", "null"] }
+            status: { type: string }
+            customer_type: { type: string, enum: [b2b, b2c, unknown] }
+            currency: { type: string, default: INR }
+            total_inr: { type: number }
+            gst_inr: { type: number }
+            refund_inr: { type: number }
+            gross_margin_inr: { type: ["number", "null"] }
+            order_source: { type: string }
+            dispatched_at: { type: ["string", "null"], format: date-time }
+            cancel_reason: { type: ["string", "null"] }
+            is_synthetic: { type: boolean, default: false }
+            created_at: { type: string, format: date-time }
+            items:
+              type: array
+              items: { $ref: "#/components/schemas/OrderWebhookItem" }
+
+    CustomerWebhookRequest:
+      type: object
+      required: [idempotency_key, event_type, occurred_at, customer]
+      properties:
+        idempotency_key: { type: string, minLength: 4, maxLength: 160 }
+        event_type:
+          type: string
+          enum: [customer.created, customer.updated]
+        occurred_at:
+          type: string
+          format: date-time
+          description: Monotonic event timestamp; updates older than stored lastOccurredAt are rejected cleanly with stale=true.
+        customer:
+          type: object
+          required: [external_customer_id]
+          properties:
+            external_customer_id: { type: string }
+            email: { type: ["string", "null"] }
+            phone: { type: ["string", "null"] }
+            name: { type: ["string", "null"] }
+            business_name: { type: ["string", "null"] }
+            city: { type: ["string", "null"] }
+            state: { type: ["string", "null"] }
+            role: { type: string }
+            is_internal: { type: boolean, default: false }
+            created_at: { type: string, format: date-time }
+
+    CatalogWebhookRequest:
+      type: object
+      required: [idempotency_key, event_type, occurred_at, product]
+      properties:
+        idempotency_key: { type: string, minLength: 4, maxLength: 160 }
+        event_type:
+          type: string
+          enum: [catalog.product_upserted, catalog.product_deleted]
+        occurred_at:
+          type: string
+          format: date-time
+          description: Monotonic event timestamp; updates older than stored lastOccurredAt are rejected cleanly with stale=true.
+        product:
+          type: object
+          required: [external_product_id]
+          properties:
+            external_product_id: { type: string }
+            external_seller_id: { type: ["string", "null"] }
+            seller_name: { type: ["string", "null"] }
+            title: { type: ["string", "null"] }
+            category: { type: ["string", "null"] }
+            price_inr: { type: ["number", "null"] }
+            stock: { type: ["integer", "null"] }
+            has_coa_doc: { type: boolean }
+            has_photos: { type: boolean }
+            is_active: { type: boolean, default: true }
+
+    CustomerInsightsResponse:
+      type: object
+      required: [external_customer_id, segment, flags, metrics]
+      properties:
+        external_customer_id: { type: string }
+        segment: { type: string }
+        flags:
+          type: array
+          items:
+            type: object
+            required: [flag, confidence, suggested_action]
+            properties:
+              flag: { type: string }
+              confidence: { type: string }
+              suggested_action: { type: string }
+        metrics:
+          type: object
+          required: [orders_total, lifetime_net_revenue_inr, avg_order_value_inr, last_order_at]
+          properties:
+            orders_total: { type: integer }
+            lifetime_net_revenue_inr: { type: number }
+            avg_order_value_inr: { type: number }
+            last_order_at: { type: ["string", "null"], format: date-time }
+
+    PrivacyDeleteResponse:
+      type: object
+      required: [ok, deleted_customer_id, purged_records]
+      properties:
+        ok: { type: boolean, const: true }
+        deleted_customer_id: { type: string }
+        purged_records:
+          type: object
+          required: [customers, flags, identity_links, features, anonymized_orders, anonymized_events]
+          properties:
+            customers: { type: integer }
+            flags: { type: integer }
+            identity_links: { type: integer }
+            features: { type: integer }
+            anonymized_orders: { type: integer }
+            anonymized_events: { type: integer }
+
+paths:
+  /api/v1/health:
+    get:
+      summary: Service and CI PostgreSQL health check
+      responses:
+        "200":
+          description: Service healthy
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HealthResponse" }
+        "503":
+          description: CI PostgreSQL degraded
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HealthResponse" }
+
+  /api/v1/events/ingest:
+    post:
+      summary: Ingest batched first-party or server telemetry events
+      security:
+        - ServiceBearer: []
+          HmacSignature: []
+        - PublicIngestKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/IngestBatchRequest" }
+      responses:
+        "202":
+          description: Events accepted idempotently
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IngestBatchResponse" }
+        "400":
+          description: Invalid payload
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "401":
+          description: Invalid API key, origin, or HMAC signature
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  /api/v1/webhooks/orders:
+    post:
+      summary: Receive signed order lifecycle transitions with occurred_at stale-update rejection
+      security:
+        - ServiceBearer: []
+          HmacSignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OrderWebhookRequest" }
+      responses:
+        "202":
+          description: Webhook processed, deduplicated, or safely ignored due to older occurred_at
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WebhookAckResponse" }
+        "400":
+          description: Invalid order payload
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "401":
+          description: Invalid service key or HMAC signature
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  /api/v1/webhooks/customers:
+    post:
+      summary: Receive signed customer upserts with occurred_at stale-update rejection
+      security:
+        - ServiceBearer: []
+          HmacSignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CustomerWebhookRequest" }
+      responses:
+        "202":
+          description: Customer projection updated, deduplicated, or ignored as stale
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WebhookAckResponse" }
+        "400":
+          description: Invalid customer payload
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "401":
+          description: Invalid service key or HMAC signature
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  /api/v1/webhooks/catalog:
+    post:
+      summary: Receive optional signed catalog/COA/stock updates for supplier health scoring
+      security:
+        - ServiceBearer: []
+          HmacSignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CatalogWebhookRequest" }
+      responses:
+        "202":
+          description: Catalog item processed, deduplicated, or ignored as stale
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WebhookAckResponse" }
+        "400":
+          description: Invalid catalog payload
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "401":
+          description: Invalid service key or HMAC signature
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  /api/v1/customers/{externalCustomerId}/insights:
+    get:
+      summary: Read computed behavioral segment, standing flags, and order metrics
+      security:
+        - ServiceBearer: []
+      parameters:
+        - name: externalCustomerId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Customer insights
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CustomerInsightsResponse" }
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "404":
+          description: Unknown external customer ID
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  /api/v1/customers/{externalCustomerId}:
+    delete:
+      summary: Privacy deletion / erasure of PII and behavioral history for a customer
+      security:
+        - ServiceBearer: []
+          HmacSignature: []
+      parameters:
+        - name: externalCustomerId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Customer PII erased and linked records anonymized
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PrivacyDeleteResponse" }
+        "401":
+          description: Invalid service key or HMAC signature
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
